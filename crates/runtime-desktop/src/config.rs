@@ -31,6 +31,10 @@ pub struct LauncherConfig {
    /// Unlocks unsupported developer tools (like installing any Discord build
    /// from manifests on Windows) and marks `/debug` reports accordingly.
    pub developer_mode:     bool,
+   /// The loader also redirects Discord's own relaunch (Ctrl+R) through the
+   /// launcher, so Sunbird loads again. On by default; `relaunch_hook=false`
+   /// leaves Discord's import table alone.
+   pub relaunch_hook:      bool,
 }
 
 impl Default for LauncherConfig {
@@ -42,6 +46,7 @@ impl Default for LauncherConfig {
          auto_update:        true,
          patch_build_expiry: true,
          developer_mode:     false,
+         relaunch_hook:      true,
       }
    }
 }
@@ -67,6 +72,7 @@ impl LauncherConfig {
             "auto_update" => config.auto_update = value,
             "patch_build_expiry" => config.patch_build_expiry = value,
             "developer_mode" => config.developer_mode = value,
+            "relaunch_hook" => config.relaunch_hook = value,
             _ => {},
          }
       }
@@ -76,13 +82,14 @@ impl LauncherConfig {
    #[must_use]
    pub fn render(self) -> String {
       format!(
-         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\ndeveloper_mode={}\n",
+         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\ndeveloper_mode={}\nrelaunch_hook={}\n",
          self.onboarded,
          self.auto_start,
          self.start_minimized,
          self.auto_update,
          self.patch_build_expiry,
-         self.developer_mode
+         self.developer_mode,
+         self.relaunch_hook
       )
    }
 
@@ -192,7 +199,16 @@ mod tests {
             && defaults.auto_update
             && defaults.patch_build_expiry
             && !defaults.developer_mode
+            && defaults.relaunch_hook
       );
+   }
+
+   #[test]
+   fn the_relaunch_hook_is_on_unless_the_file_turns_it_off() {
+      assert!(LauncherConfig::parse("onboarded=true\n").relaunch_hook);
+      assert!(LauncherConfig::parse("relaunch_hook=yes\n").relaunch_hook);
+      assert!(!LauncherConfig::parse("relaunch_hook=false\n").relaunch_hook);
+      assert!(LauncherConfig::parse("relaunch_hook = true\r\n").relaunch_hook);
    }
 
    #[test]
@@ -204,6 +220,7 @@ mod tests {
          auto_update:        false,
          patch_build_expiry: false,
          developer_mode:     true,
+         relaunch_hook:      false,
       };
       assert_eq!(LauncherConfig::parse(&config.render()), config);
       let parsed = LauncherConfig::parse(

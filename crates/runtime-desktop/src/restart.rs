@@ -26,7 +26,18 @@ if ($arguments) { $opts.ArgumentList = $arguments }
 Start-Process -FilePath $exePath @opts
 "#;
 
-pub fn install(image: &Image<'static>) {
+/// Redirects GPUI's restart script and, unless `launcher.conf` sets
+/// `relaunch_hook=false`, Discord's own relaunch (what Ctrl+R starts) too,
+/// which swaps an entry of Discord's import table. One failing leaves the
+/// other.
+pub fn install(image: &Image<'static>, relaunch_hook: bool) {
+   redirect_script(image);
+   if relaunch_hook {
+      crate::relaunch::install(image);
+   }
+}
+
+fn redirect_script(image: &Image<'static>) {
    let addr = match crate::located::get("locate::windows_restart_script", || {
       windows_restart_script(image)
    }) {

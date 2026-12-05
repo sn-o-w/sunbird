@@ -58,6 +58,8 @@ mod recovery;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod redraw;
 #[cfg(windows)]
+mod relaunch;
+#[cfg(windows)]
 mod restart;
 mod roles;
 mod rows;
@@ -331,7 +333,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    located::prefetch(&ix);
    critical("access_gate", open_access_gate(&image, &ix));
    open_gate_extras(&image, &ix);
-   match config::read(home) {
+   let launcher_conf = config::read(home);
+   match launcher_conf {
       Some(config) if config.patch_build_expiry => {
          feature("build_expiry", || remove_build_expiry(&image, &ix));
       },
@@ -353,7 +356,9 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       ),
    );
    #[cfg(windows)]
-   feature("restart", || restart::install(&image));
+   feature("restart", || {
+      restart::install(&image, launcher_conf.is_some_and(|conf| conf.relaunch_hook));
+   });
    feature("staff", || staff::prepare(&ix));
    #[cfg(windows)]
    modal::install_redraw(&ix);
@@ -470,7 +475,8 @@ pub fn open_gate_only(home: &Path) -> Result<(), Error> {
    let ix = located::LazyIndex::new(&image);
    let _ = open_access_gate(&image, &ix);
    open_gate_extras(&image, &ix);
-   match config::read(home) {
+   let launcher_conf = config::read(home);
+   match launcher_conf {
       Some(config) if config.patch_build_expiry => {
          remove_build_expiry(&image, &ix);
       },
@@ -480,7 +486,7 @@ pub fn open_gate_only(home: &Path) -> Result<(), Error> {
       ),
    }
    #[cfg(windows)]
-   restart::install(&image);
+   restart::install(&image, launcher_conf.is_some_and(|conf| conf.relaunch_hook));
    Ok(())
 }
 

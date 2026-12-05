@@ -343,8 +343,9 @@ mod windows {
       }
    }
 
-   /// `--wait-pid <pid>`, which an in-app restart passes so this starts
-   /// Discord only once the old one is gone.
+   /// `--wait-pid <pid>`, which an in-app restart, or Discord's own relaunch
+   /// once the loader redirects it here, passes so this starts Discord only
+   /// once the old one is gone.
    fn wait_pid(
       args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
    ) -> misstep::Result<Option<u32>> {
@@ -358,21 +359,44 @@ mod windows {
       Ok(Some(pid))
    }
 
-   /// Waits up to `timeout` for process `pid` to exit. One already gone, or
-   /// one this can't open, doesn't wait.
-   fn wait_for_exit(pid: u32, timeout: Duration) {
+   /// `WaitForSingleObject`'s "no timeout".
+   const INFINITE: u32 = u32::MAX;
+
+   /// Waits for process `pid` to exit, however long that takes: this launch
+   /// replaces that process, and starting Discord while it still runs would
+   /// only hand off to it, leaving nothing to start Discord once it exits. One
+   /// already gone, or one this can't open, doesn't wait here; the scan for
+   /// running clients waits for one that still runs.
+   fn wait_for_exit(pid: u32) {
       const SYNCHRONIZE: u32 = 0x0010_0000;
       // SAFETY: opens by pid, checked for null below.
       let process = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
       if process.is_null() {
          return;
       }
-      let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
       // SAFETY: opened with SYNCHRONIZE above, and closed once.
       unsafe {
-         WaitForSingleObject(process, millis);
+         WaitForSingleObject(process, INFINITE);
          CloseHandle(process);
       }
+   }
+
+   /// The running clients of `exe`. When `restarting`, one that runs Sunbird is
+   /// the client this launch replaces, still shutting down: this waits for it
+   /// to exit, however long that takes, instead of handing off to it, and
+   /// leaves it out.
+   fn running_clients(exe: &Path, dll: &OsStr, restarting: bool) -> Vec<(Handle, u32)> {
+      let (old, rest): (Vec<_>, Vec<_>) = running(exe)
+         .into_iter()
+         .partition(|&(_, pid)| restarting && has_module(pid, dll));
+      for (process, _) in old {
+         // SAFETY: opened with SYNCHRONIZE by `running`, closed once.
+         unsafe {
+            WaitForSingleObject(process, INFINITE);
+            CloseHandle(process);
+         }
+      }
+      rest
    }
 
    /// Set for the launcher a self-update starts, so it doesn't update again.
@@ -389,9 +413,7 @@ mod windows {
       // launcher an in-app restart starts don't inherit it.
       unsafe { env::remove_var(SELF_UPDATED) };
       let mut args = env::args_os().skip(1).peekable();
-      if let Some(pid) = wait_pid(&mut args)? {
-         wait_for_exit(pid, Duration::from_secs(15));
-      }
+      let waited = wait_pid(&mut args)?.inspect(|&pid| wait_for_exit(pid));
       if args.peek().is_some_and(|arg| arg == "--uninstall") {
          uninstall(&local, &home);
          return Ok(());
@@ -439,11 +461,13 @@ mod windows {
       args.next_if(|arg| arg == "--");
       let args: Vec<OsString> = args.collect();
 
+      let dll_name = dll.file_name().unwrap_or_default();
       // A second Discord hands off to the running one and exits, so Sunbird
-      // would never run in the Discord the user sees.
-      let open = running(&exe);
+      // would never run in the Discord the user sees. The client this start
+      // replaces can still run here, if its process could not be waited on
+      // above, so this waits for it rather than hand off to it.
+      let open = running_clients(&exe, dll_name, waited.is_some());
       if !open.is_empty() {
-         let dll_name = dll.file_name().unwrap_or_default();
          let with_sunbird = open.iter().any(|&(_, pid)| has_module(pid, dll_name));
          let restart = if no_runtime {
             ask(
@@ -970,13 +994,13 @@ mod windows {
       #[test]
       fn waits_for_a_process_to_exit() {
          let started = std::time::Instant::now();
-         super::wait_for_exit(u32::MAX, std::time::Duration::from_secs(15));
+         super::wait_for_exit(u32::MAX);
          assert!(started.elapsed() < std::time::Duration::from_secs(1));
          let mut child = std::process::Command::new("cmd")
             .args(["/c", "ping -n 2 127.0.0.1 >nul"])
             .spawn()
             .unwrap();
-         super::wait_for_exit(child.id(), std::time::Duration::from_secs(15));
+         super::wait_for_exit(child.id());
          assert!(child.try_wait().unwrap().is_some());
       }
 
