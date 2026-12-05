@@ -54,6 +54,8 @@ mod reactions;
 mod ready;
 mod recovery;
 #[cfg(windows)]
+mod relaunch;
+#[cfg(windows)]
 mod restart;
 mod roles;
 mod rows;

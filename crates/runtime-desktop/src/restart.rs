@@ -27,6 +27,13 @@ Start-Process -FilePath $exePath @opts
 "#;
 
 pub fn install(image: &Image<'static>) {
+   redirect_script(image);
+   // Ctrl+R starts Discord's own relaunch, not GPUI's script, so both are
+   // redirected, and one failing leaves the other.
+   crate::relaunch::install(image);
+}
+
+fn redirect_script(image: &Image<'static>) {
    let addr = match crate::located::get("locate::windows_restart_script", || {
       windows_restart_script(image)
    }) {
