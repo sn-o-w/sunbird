@@ -1,0 +1,168 @@
+name: CI, Tag and Release
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - "review/**"
+  merge_group:
+  workflow_dispatch:
+  workflow_call:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  checks:
+    name: Checks
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: clippy host
+            run: cargo clippy --locked --workspace --all-targets -- -D warnings
+          - name: clippy arm64
+            run: >
+              env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android28
+              --sysroot=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+              cargo ndk -t arm64-v8a -P 28 clippy --locked --workspace --exclude sigscan -- -D warnings
+          - name: clippy armv7
+            run: >
+              env "BINDGEN_EXTRA_CLANG_ARGS_armv7-linux-androideabi=--target=armv7-linux-androideabi28
+              --sysroot=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+              cargo ndk -t armeabi-v7a -P 28 clippy --locked --workspace --exclude sigscan -- -D warnings
+          - name: test
+            run: cargo test --locked --workspace && tsc -p plugins/tsconfig.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.name }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: ${{ matrix.name }}
+        env:
+          RUN: ${{ matrix.run }}
+        run: nix develop --command bash -c "$RUN"
+
+  windows:
+    name: Windows
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Tests
+        run: >
+          cargo +stable-x86_64-pc-windows-msvc test --locked --profile dev-fast
+          -p phoenix-hook -p phoenix-sigs -p phoenix-runtime
+          -p phoenix-runtime-desktop -p phoenix-ui-desktop -p phoenix-loader
+          -p phoenix-inject -p phoenix-wire -p phoenix-ui-mobile
+          -p phoenix-themes
+      - name: Build
+        run: cargo +stable-x86_64-pc-windows-msvc build --locked --profile dev-fast -p phoenix-loader -p phoenix-inject
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phoenix-windows-x86_64
+          path: |
+            target/dev-fast/phoenix.dll
+            target/dev-fast/phoenix-inject.exe
+          if-no-files-found: error
+      - name: Release build
+        if: github.event_name == 'merge_group'
+        run: cargo +stable-x86_64-pc-windows-msvc build --locked --release -p phoenix-loader -p phoenix-inject
+
+  windows-clippy:
+    name: Windows Clippy
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: >
+          cargo +stable-x86_64-pc-windows-msvc clippy --locked --all-targets
+          -p phoenix-hook -p phoenix-sigs -p phoenix-runtime
+          -p phoenix-runtime-desktop -p phoenix-ui-desktop -p phoenix-loader
+          -p phoenix-inject -p phoenix-wire -p phoenix-ui-mobile
+          -p phoenix-themes -- -D warnings
+
+  wit:
+    name: WIT Compatibility
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          [ -n "$BASE" ] || { echo "::notice::no base commit, skipped"; exit 0; }
+          git fetch --depth=1 origin "$BASE"
+          mkdir released
+          if ! git archive "$BASE" wit | tar -x -C released; then
+            echo "::notice::main has no wit/ yet, skipped"
+            exit 0
+          fi
+          nix develop --command cargo run --locked -p plugin-pack -- wit-check released/wit wit
+
+  actions:
+    name: Actions Lint
+    permissions:
+      contents: read
+    uses: manic-systems/workflows/.github/workflows/actions-lint.yml@02fcd089a850e25bc6eff55f74db80c12b54391e # v2.3.4
+
+  required:
+    name: Required Checks
+    if: always()
+    needs:
+      - checks
+      - windows
+      - windows-clippy
+      - wit
+      - actions
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+
+  prepare:
+    name: Prepare Release
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    permissions:
+      contents: write
+      id-token: write
+    needs: required
+    uses: manic-systems/workflows/.github/workflows/rust-release.yml@02fcd089a850e25bc6eff55f74db80c12b54391e # v2.3.4
+    with:
+      stage: prepare
+      assets: false
+      default-branch: main
+      version-command: nix run nixpkgs#fq -- -r .workspace.package.version Cargo.toml
