@@ -1,0 +1,74 @@
+name: Build Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Build phoenix.dll
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust (MSVC)
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --no-self-update
+
+      - name: Compute build key
+        id: key
+        shell: bash
+        run: |
+          rustc_hash=$(rustc +stable-x86_64-pc-windows-msvc -vV | sha256sum | cut -c1-16)
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "value=phoenix-bin-$RUNNER_OS-$rustc_hash-$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Cache binaries
+        id: bin
+        uses: actions/cache@v6
+        with:
+          path: dist
+          key: ${{ steps.key.outputs.value }}
+
+      - name: Cache Rust dependencies
+        if: steps.bin.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-dev-fast
+          cache-on-failure: true
+
+      - name: Build
+        if: steps.bin.outputs.cache-hit != 'true'
+        run: >
+          cargo +stable-x86_64-pc-windows-msvc build
+          --locked
+          --profile dev-fast
+          -p phoenix-loader
+          -p phoenix-inject
+
+      - name: Collect binaries
+        if: steps.bin.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/dev-fast/phoenix.dll target/dev-fast/phoenix-inject.exe dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: phoenix-windows-x86_64
+          path: |
+            dist/phoenix.dll
+            dist/phoenix-inject.exe
+          if-no-files-found: error
